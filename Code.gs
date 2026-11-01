@@ -312,7 +312,7 @@ function onOpen() {
   try {
     var structureSs = SpreadsheetApp.getActiveSpreadsheet();
     var structureMatches = structureSs.getSheetByName('Matches');
-    if (structureMatches) ensureMatchesSheetStructure_(structureMatches);
+    if (structureMatches) ensureMatchesSheetSetup_(structureMatches);
     var structureVolunteers = structureSs.getSheetByName('Volunteers');
     if (structureVolunteers && typeof ensureRosterDateColumns_ === 'function') {
       ensureRosterDateColumns_(structureVolunteers);
@@ -1720,7 +1720,9 @@ function availableMatchRows_(sheet, count) {
     for (var n = 0; n < needed; n++) out.push(2 + n);
     return out;
   }
-  var width = Math.max(sheet.getLastColumn(), 11);
+  // A match occupies A:H. Date formulas in I:K may extend far below the
+  // actual data, so they must not force new matches to the bottom of the sheet.
+  var width = 8;
   var range = sheet.getRange(2, 1, lastRow - 1, width);
   var values = range.getValues();
   var formulas = range.getFormulas();
