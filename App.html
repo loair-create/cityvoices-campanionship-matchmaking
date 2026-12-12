@@ -259,8 +259,7 @@
         includedDirectoryQuestionHeaders: [],
         quickSummary: true,
         livedExperienceTags: true,
-        availabilityGrid: true,
-        internalNotes: true
+        availabilityGrid: true
       },
       matchPicker: {
         matchPercent: true,
@@ -603,7 +602,6 @@
               {checkRow('Quick summary (enrollment, internal status, borough)', dir.quickSummary, (v) => setDir('quickSummary', v))}
               {checkRow('Lived experience tags', dir.livedExperienceTags, (v) => setDir('livedExperienceTags', v))}
               {checkRow('Availability grid', dir.availabilityGrid, (v) => setDir('availabilityGrid', v))}
-              {checkRow('Internal notes (editable)', dir.internalNotes, (v) => setDir('internalNotes', v))}
               {checkRow(
                 'Only show selected sign-up columns on directory profile',
                 dir.restrictDirectoryColumns,
@@ -1713,16 +1711,6 @@
                                <div>
                                   <h4 className="font-bold text-gray-900 uppercase text-xs tracking-wider mb-2 border-b pb-1">Availability</h4>
                                   <AvailabilityGrid availability={selectedCompanion.availability} />
-                               </div>
-                               ) : null}
-                               {dVis.internalNotes ? (
-                               <div className="bg-yellow-50 p-4 rounded border border-yellow-100">
-                                   <label className="text-xs font-bold text-yellow-800 uppercase block mb-1">Internal notes</label>
-                                   <textarea 
-                                     className="w-full text-sm p-2 rounded border border-yellow-300"
-                                     defaultValue={selectedCompanion.internalNotes}
-                                     onBlur={(e) => google.script.run.updateCompanionNote(selectedCompanion.id, e.target.value)}
-                                   ></textarea>
                                </div>
                                ) : null}
                             </div>
