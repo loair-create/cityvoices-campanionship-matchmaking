@@ -272,15 +272,15 @@ function dispatchApiAction_(action, params) {
       return deleteMatchesBatch(params.matchIds);
     case 'updateMatchesStatusBatch':
       return updateMatchesStatusBatch(params.matchIds, String(params.status));
-    case 'updateCompanionNote':
-      return updateCompanionNote(
-        params.companionId != null ? params.companionId : params.rowNumber,
-        params.note != null ? String(params.note) : ''
-      );
     case 'updateCompanionInternalStatus':
       return updateCompanionInternalStatus(
         params.companionId != null ? params.companionId : params.rowNumber,
         params.value != null ? String(params.value) : ''
+      );
+    case 'updateCompanionFirstContactDate':
+      return updateCompanionFirstContactDate(
+        params.companionId != null ? params.companionId : params.rowNumber,
+        params.isoDateOrEmpty != null ? String(params.isoDateOrEmpty) : ''
       );
     case 'updateCompanionLastContactDate':
       return updateCompanionLastContactDate(
@@ -339,6 +339,7 @@ function onOpen() {
       .addItem('Check match IDs (report only)', 'previewMatchIdMigration')
       .addItem('Repair match IDs…', 'migrateMatchesToStableIds')
       .addSeparator()
+      .addItem('Migrate contact / quit columns', 'migrateCityVoicesFieldSchema')
       .addItem('Sync Volunteers & Companions tabs', 'syncVolunteersAndCompanionsFromSignUpForm')
       .addItem('Apply status dropdowns & colors', 'applyCompanionSheetFormatting')
       .addSeparator()
@@ -455,6 +456,7 @@ function isPublicProfileExcludedQuestionHeader_(header) {
   if (s === COMPANION_ID_HEADER.toLowerCase()) return true;
   if (s.indexOf('waiver') >= 0) return true;
   if (s.indexOf('signature') >= 0) return true;
+  if (s.indexOf('first contact') >= 0) return true;
   if (s.indexOf('last contact') >= 0) return true;
   if (s.indexOf('volunteer status') >= 0) return true;
   if (s.indexOf('staff status') >= 0) return true;
@@ -490,7 +492,8 @@ var MATCHES_HEADER_ROW_ = [
   'C2 Name',
   'Last Contact Date',
   'Dismissed Date',
-  'Expired Date'
+  'Expired Date',
+  'First Contact Date'
 ];
 
 /**
@@ -526,6 +529,142 @@ function ensureNamedColumnAt_(sheet, header, targetCol) {
   }
   sheet.getRange(1, targetCol).setValue(header);
   return targetCol;
+}
+
+function exactHeaderColumn_(sheet, header) {
+  if (!sheet || sheet.getLastColumn() < 1) return -1;
+  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var wanted = String(header || '').trim().toLowerCase();
+  for (var i = 0; i < headers.length; i++) {
+    if (String(headers[i] != null ? headers[i] : '').trim().toLowerCase() === wanted) {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+function deleteNamedColumns_(sheet, header) {
+  if (!sheet || sheet.getLastColumn() < 1) return 0;
+  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var wanted = String(header || '').trim().toLowerCase();
+  var deleted = 0;
+  for (var i = headers.length - 1; i >= 0; i--) {
+    if (String(headers[i] != null ? headers[i] : '').trim().toLowerCase() === wanted) {
+      sheet.deleteColumn(i + 1);
+      deleted++;
+    }
+  }
+  return deleted;
+}
+
+/**
+ * One-time, rerunnable migration:
+ * old contact values become First Contact Date, notes are discarded, and Last Contact Date starts blank.
+ */
+function migrateSignUpContactColumns_(sheet) {
+  if (!sheet) return;
+  var firstCol = exactHeaderColumn_(sheet, 'First Contact Date');
+  var lastCol = exactHeaderColumn_(sheet, 'Last Contact Date');
+  if (firstCol < 0 && lastCol > 0) {
+    sheet.getRange(1, lastCol).setValue('First Contact Date');
+  } else if (firstCol < 0) {
+    sheet.getRange(1, sheet.getLastColumn() + 1).setValue('First Contact Date');
+  }
+  deleteNamedColumns_(sheet, 'Internal Notes');
+  if (exactHeaderColumn_(sheet, 'Last Contact Date') < 0) {
+    sheet.getRange(1, sheet.getLastColumn() + 1).setValue('Last Contact Date');
+  }
+}
+
+function migrateRosterContactColumns_(sheet) {
+  if (!sheet) return;
+  var firstCol = exactHeaderColumn_(sheet, 'First Contact Date');
+  var lastCol = exactHeaderColumn_(sheet, 'Last Contact Date');
+  if (firstCol < 0 && lastCol > 0) {
+    sheet.getRange(1, lastCol).setValue('First Contact Date');
+  }
+  deleteNamedColumns_(sheet, 'Internal Notes');
+  var headers = [
+    'Timestamp',
+    'Sign-up row',
+    'Name',
+    'Phone',
+    'Email',
+    'First Contact Date',
+    'Last Contact Date',
+    'Internal Status',
+    'Companion ID',
+    'Dismissed Date',
+    'Expired Date',
+    'Quit Date'
+  ];
+  for (var i = 0; i < headers.length; i++) {
+    ensureNamedColumnAt_(sheet, headers[i], i + 1);
+  }
+}
+
+function migrateRosterFirstContactToSignUp_(roster, formSheet) {
+  if (!roster || !formSheet || roster.getLastRow() < 2 || formSheet.getLastRow() < 2) return;
+  var firstCol = exactHeaderColumn_(formSheet, 'First Contact Date');
+  if (firstCol < 1) return;
+  var formLastRow = formSheet.getLastRow();
+  var formHeaders = formSheet.getRange(1, 1, 1, formSheet.getLastColumn()).getValues()[0];
+  var idCol = companionIdColumnIndex_(formHeaders);
+  var idToRow = {};
+  if (idCol >= 0) {
+    var ids = formSheet.getRange(2, idCol + 1, formLastRow - 1, 1).getValues();
+    for (var i = 0; i < ids.length; i++) {
+      var id = String(ids[i][0] != null ? ids[i][0] : '').trim();
+      if (id) idToRow[id.toLowerCase()] = i + 2;
+    }
+  }
+  var firstValues = formSheet.getRange(2, firstCol, formLastRow - 1, 1).getValues();
+  var rosterRows = roster.getRange(2, 1, roster.getLastRow() - 1, 9).getValues();
+  var changed = false;
+  for (var r = 0; r < rosterRows.length; r++) {
+    var rosterDate = rosterRows[r][5];
+    if (rosterDate == null || String(rosterDate).trim() === '') continue;
+    var rosterId = String(rosterRows[r][8] != null ? rosterRows[r][8] : '').trim().toLowerCase();
+    var targetRow = rosterId && idToRow[rosterId] ? idToRow[rosterId] : parseInt(rosterRows[r][1], 10);
+    if (!targetRow || targetRow < 2 || targetRow > formLastRow) continue;
+    firstValues[targetRow - 2][0] = rosterDate;
+    changed = true;
+  }
+  if (changed) {
+    formSheet.getRange(2, firstCol, firstValues.length, 1).setValues(firstValues);
+  }
+}
+
+var CITY_VOICES_FIELD_MIGRATION_KEY_ = 'CITY_VOICES_FIELD_MIGRATION_V1_DONE';
+
+function migrateCityVoicesFieldSchema_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var formSheet = ss.getSheetByName(FORM_SHEET_NAME);
+  var volunteers = ss.getSheetByName('Volunteers');
+  var companions = ss.getSheetByName('Companions');
+  var matches = ss.getSheetByName('Matches');
+  migrateSignUpContactColumns_(formSheet);
+  migrateRosterContactColumns_(volunteers);
+  migrateRosterContactColumns_(companions);
+  if (matches) {
+    deleteNamedColumns_(matches, 'Internal Notes');
+    ensureMatchesSheetStructure_(matches);
+  }
+  var props = PropertiesService.getScriptProperties();
+  if (formSheet && props.getProperty(CITY_VOICES_FIELD_MIGRATION_KEY_) !== 'true') {
+    migrateRosterFirstContactToSignUp_(volunteers, formSheet);
+    migrateRosterFirstContactToSignUp_(companions, formSheet);
+    props.setProperty(CITY_VOICES_FIELD_MIGRATION_KEY_, 'true');
+  }
+}
+
+function migrateCityVoicesFieldSchema() {
+  migrateCityVoicesFieldSchema_();
+  if (typeof syncVolunteersFromSignUpForm === 'function') syncVolunteersFromSignUpForm();
+  if (typeof syncCompanionsFromSignUpForm === 'function') syncCompanionsFromSignUpForm();
+  SpreadsheetApp.getUi().alert(
+    'Migration complete. First Contact Date was preserved, Internal Notes was removed, and blank Last Contact Date and Quit Date fields are ready.'
+  );
 }
 
 /** Ensure the complete Matches layout while preserving custom columns. */
@@ -591,11 +730,12 @@ function statusDateValue_() {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate());
 }
 
-/** Stamp the relevant date once; retain both dates as status history. */
-function stampStatusDate_(sheet, row, status, dismissedCol, expiredCol) {
+/** Stamp the relevant date once; retain status dates as history. */
+function stampStatusDate_(sheet, row, status, dismissedCol, expiredCol, quitCol) {
   if (!sheet || row < 2) return;
   var s = String(status != null ? status : '').trim().toLowerCase();
-  var col = s === 'dismissed' ? dismissedCol : s === 'expired' ? expiredCol : 0;
+  var col =
+    s === 'dismissed' ? dismissedCol : s === 'expired' ? expiredCol : s === 'quit' ? quitCol : 0;
   if (!col) return;
   var cell = sheet.getRange(row, col);
   if (cell.getValue() == null || String(cell.getValue()).trim() === '') {
@@ -984,8 +1124,7 @@ function getDefaultVisibilitySettings_() {
       includedDirectoryQuestionHeaders: [],
       quickSummary: true,
       livedExperienceTags: true,
-      availabilityGrid: true,
-      internalNotes: true
+      availabilityGrid: true
     },
     matchPicker: {
       matchPercent: true,
@@ -1005,6 +1144,7 @@ function mergeVisibilitySettings_(saved) {
   if (!saved || typeof saved !== 'object') return d;
   if (saved.directory && typeof saved.directory === 'object') {
     d.directory = Object.assign({}, d.directory, saved.directory);
+    delete d.directory.internalNotes;
     if (Array.isArray(saved.directory.includedDirectoryQuestionHeaders)) {
       d.directory.includedDirectoryQuestionHeaders = saved.directory.includedDirectoryQuestionHeaders.map(function (h) {
         return String(h);
@@ -2081,28 +2221,6 @@ function updateMatchesStatusBatch(matchIds, status) {
   return { updated: n };
 }
 
-function updateCompanionNote(companionRef, note) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(FORM_SHEET_NAME);
-  if (!sheet) return false;
-  let r;
-  try {
-    r = resolveCompanionRow_(companionRef);
-  } catch (e) {
-    return false;
-  }
-  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-  let noteCol = headers.findIndex(h => String(h).toUpperCase().includes("INTERNAL NOTES"));
-  
-  if (noteCol === -1) {
-    noteCol = headers.length;
-    sheet.getRange(1, noteCol + 1).setValue("INTERNAL NOTES");
-  }
-  
-  sheet.getRange(r, noteCol + 1).setValue(note);
-  return true;
-}
-
 /** Allowed internal status values for the directory dropdown (empty = clear cell). */
 var INTERNAL_STATUS_ALLOWED_ = { Active: true, Quit: true, Unresponsive: true, Dismissed: true, Expired: true, Unmatched: true };
 
@@ -2116,16 +2234,16 @@ function updateRosterStatusCopies_(companionId, signupRow, value) {
     var roster = ss.getSheetByName(tabNames[t]);
     if (!roster || roster.getLastRow() < 2) continue;
     if (typeof ensureRosterDateColumns_ === 'function') ensureRosterDateColumns_(roster);
-    var data = roster.getRange(2, 1, roster.getLastRow() - 1, 11).getValues();
+    var data = roster.getRange(2, 1, roster.getLastRow() - 1, 12).getValues();
     for (var i = 0; i < data.length; i++) {
       var rosterSignupRow = String(data[i][1] != null ? data[i][1] : '').trim();
       var rosterCid = String(data[i][8] != null ? data[i][8] : '').trim();
       if ((cid && rosterCid === cid) || (!cid && rowRef && rosterSignupRow === rowRef)) {
         var sheetRow = i + 2;
         roster.getRange(sheetRow, 8).setValue(value);
-        stampStatusDate_(roster, sheetRow, value, 10, 11);
+        stampStatusDate_(roster, sheetRow, value, 10, 11, 12);
         if (typeof paintRosterStatusRow_ === 'function') {
-          paintRosterStatusRow_(roster, sheetRow, 8, 11);
+          paintRosterStatusRow_(roster, sheetRow, 8, 12);
         }
         break;
       }
@@ -2169,23 +2287,24 @@ function updateCompanionInternalStatus(companionRef, value) {
   return true;
 }
 
-/**
- * Update Last Contact Date. Pass empty string to clear. Pass YYYY-MM-DD (from HTML date input) to set a calendar date.
- * Creates a "Last Contact Date" column if none matches.
- * @return {boolean}
- */
-function updateCompanionLastContactDate(companionRef, isoDateOrEmpty) {
+function updateCompanionContactDate_(companionRef, isoDateOrEmpty, header) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName(FORM_SHEET_NAME);
   if (!sheet) return false;
   const lastCol = sheet.getLastColumn();
   const headers =
     lastCol >= 1 ? sheet.getRange(1, 1, 1, lastCol).getValues()[0] : [];
-  const c = buildCompanionColumnIndices(headers);
-  var colIdx = c.lastContactDate;
-  if (colIdx == null || colIdx < 0) {
+  var colIdx = -1;
+  var wanted = String(header).trim().toLowerCase();
+  for (var i = 0; i < headers.length; i++) {
+    if (String(headers[i] != null ? headers[i] : '').trim().toLowerCase() === wanted) {
+      colIdx = i;
+      break;
+    }
+  }
+  if (colIdx < 0) {
     colIdx = Math.max(headers.length, 0);
-    sheet.getRange(1, colIdx + 1).setValue('Last Contact Date');
+    sheet.getRange(1, colIdx + 1).setValue(header);
   }
   let r;
   try {
@@ -2220,6 +2339,22 @@ function updateCompanionLastContactDate(companionRef, isoDateOrEmpty) {
   return true;
 }
 
+/**
+ * Update First Contact Date. Pass empty string to clear or YYYY-MM-DD to set.
+ * @return {boolean}
+ */
+function updateCompanionFirstContactDate(companionRef, isoDateOrEmpty) {
+  return updateCompanionContactDate_(companionRef, isoDateOrEmpty, 'First Contact Date');
+}
+
+/**
+ * Update Last Contact Date. Pass empty string to clear or YYYY-MM-DD to set.
+ * @return {boolean}
+ */
+function updateCompanionLastContactDate(companionRef, isoDateOrEmpty) {
+  return updateCompanionContactDate_(companionRef, isoDateOrEmpty, 'Last Contact Date');
+}
+
 // --- PARSER (column indices built once per sheet; avoids O(rows × cols × fields) findIndex scans) ---
 function buildCompanionColumnIndices(headers) {
   const lower = [];
@@ -2230,6 +2365,13 @@ function buildCompanionColumnIndices(headers) {
     var n = needle.toLowerCase();
     for (var j = 0; j < lower.length; j++) {
       if (lower[j].indexOf(n) !== -1) return j;
+    }
+    return -1;
+  }
+  function colExact(header) {
+    var wanted = String(header).trim().toLowerCase();
+    for (var j = 0; j < lower.length; j++) {
+      if (String(lower[j]).trim() === wanted) return j;
     }
     return -1;
   }
@@ -2265,7 +2407,6 @@ function buildCompanionColumnIndices(headers) {
     historySubstanceUseServices: col('ever received substance use'),
     isVeteran: col('veteran'),
     accessibilityNeeds: col('accessibility needs'),
-    internalNotes: col('INTERNAL NOTES'),
     essayHobbies: col('hobbies'),
     essayExpectations: col('important things that you want'),
     essayShared: col('experiences do you feel that you and your friend should have'),
@@ -2298,12 +2439,8 @@ function buildCompanionColumnIndices(headers) {
       'companion status',
       'program status'
     ]),
-    lastContactDate: colFirst([
-      'last contact date',
-      'last contact',
-      'contact date',
-      'date of last contact'
-    ])
+    firstContactDate: colExact('first contact date'),
+    lastContactDate: colExact('last contact date')
   };
 }
 
@@ -2365,7 +2502,6 @@ function parseCompanionRow(row, c, rowNum) {
     historySubstanceUseServices: cellAt(row, c.historySubstanceUseServices),
     isVeteran: cellAt(row, c.isVeteran),
     accessibilityNeeds: cellAt(row, c.accessibilityNeeds),
-    internalNotes: cellAt(row, c.internalNotes),
     essays: {
       hobbies: cellAt(row, c.essayHobbies),
       expectations: cellAt(row, c.essayExpectations),
@@ -2385,6 +2521,7 @@ function parseCompanionRow(row, c, rowNum) {
     volunteer: cellAt(row, c.volunteer),
     enrollmentDate: cellAt(row, c.enrollmentDate),
     internalStatus: cellAt(row, c.internalStatus),
+    firstContactDate: cellAt(row, c.firstContactDate),
     lastContactDate: cellAt(row, c.lastContactDate)
   };
 }
