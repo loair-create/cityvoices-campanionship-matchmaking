@@ -4,10 +4,9 @@
  *
  * When the Volunteer column on "Sign Up Form" is TRUE, that row is listed on the "Volunteers" tab:
  * Col A: Timestamp from Sign Up Form; Col B: sign-up row; Col C–E: name, phone, email;
- * Col F: Last Contact Date — staff manual; edits push to Sign Up Form "Last Contact Date" column;
- * Col G: Internal Notes — staff manual; edits push to Sign Up Form INTERNAL NOTES;
+ * Col F: First Contact Date; Col G: Last Contact Date — staff edits push to Sign Up Form;
  * Col H: Internal Status — editable (Active / Quit / Unresponsive / Dismissed / Expired / Unmatched); edits push to Sign Up Form; status rows highlight;
- * Col I: Companion ID — stable person key; Col J: Dismissed Date; Col K: Expired Date.
+ * Col I: Companion ID — stable person key; Col J: Dismissed Date; Col K: Expired Date; Col L: Quit Date.
  */
 
 var VOLUNTEERS_SYNC_SOURCE_SHEET = 'Sign Up Form';
@@ -70,11 +69,9 @@ function volunteersSync_colLetter_(colIndex) {
 /** Volunteers sheet: column B = Sign-up row (1-based index 2). */
 var VOLUNTEERS_SIGNUP_ROW_COL = 2;
 
-/** Volunteers sheet: column F = Last Contact Date (1-based index 6). */
-var VOLUNTEERS_LAST_CONTACT_COL = 6;
-
-/** Volunteers sheet: column G = Internal Notes (1-based index 7). */
-var VOLUNTEERS_NOTES_COL = 7;
+/** Volunteers sheet: columns F/G = First/Last Contact Date. */
+var VOLUNTEERS_FIRST_CONTACT_COL = 6;
+var VOLUNTEERS_LAST_CONTACT_COL = 7;
 
 /** Volunteers sheet: column H = Internal Status (1-based index 8). */
 var VOLUNTEERS_INTERNAL_STATUS_COL = 8;
@@ -84,6 +81,7 @@ var VOLUNTEERS_COMPANION_ID_COL = 9;
 
 var VOLUNTEERS_DISMISSED_DATE_COL = 10;
 var VOLUNTEERS_EXPIRED_DATE_COL = 11;
+var VOLUNTEERS_QUIT_DATE_COL = 12;
 
 /** Row highlights by Internal Status. */
 var ROSTER_QUIT_HIGHLIGHT_COLOR = '#E8D4C4';
@@ -99,27 +97,25 @@ var VOLUNTEERS_HEADER_ROW = [
   'Name',
   'Phone',
   'Email',
+  'First Contact Date',
   'Last Contact Date',
-  'Internal Notes',
   'Internal Status',
   'Companion ID',
   'Dismissed Date',
-  'Expired Date'
+  'Expired Date',
+  'Quit Date'
 ];
 
 function ensureRosterDateColumns_(sheet) {
   if (!sheet) return;
-  if (typeof ensureNamedColumnAt_ === 'function') {
-    for (var i = 0; i < VOLUNTEERS_HEADER_ROW.length; i++) {
-      ensureNamedColumnAt_(sheet, VOLUNTEERS_HEADER_ROW[i], i + 1);
-    }
+  if (typeof migrateRosterContactColumns_ === 'function') {
+    migrateRosterContactColumns_(sheet);
     return;
   }
-  if (!String(sheet.getRange(1, VOLUNTEERS_DISMISSED_DATE_COL).getValue() || '').trim()) {
-    sheet.getRange(1, VOLUNTEERS_DISMISSED_DATE_COL).setValue('Dismissed Date');
-  }
-  if (!String(sheet.getRange(1, VOLUNTEERS_EXPIRED_DATE_COL).getValue() || '').trim()) {
-    sheet.getRange(1, VOLUNTEERS_EXPIRED_DATE_COL).setValue('Expired Date');
+  for (var i = 0; i < VOLUNTEERS_HEADER_ROW.length; i++) {
+    if (!String(sheet.getRange(1, i + 1).getValue() || '').trim()) {
+      sheet.getRange(1, i + 1).setValue(VOLUNTEERS_HEADER_ROW[i]);
+    }
   }
 }
 
@@ -161,19 +157,21 @@ function volunteersSync_buildColumnMap_(headers) {
     }
     return -1;
   }
+  function colExact(header) {
+    var wanted = String(header).trim().toLowerCase();
+    for (var j = 0; j < lower.length; j++) {
+      if (String(lower[j]).trim() === wanted) return j;
+    }
+    return -1;
+  }
   return {
     firstName: col('first name'),
     lastName: col('last name'),
     email: col('email'),
     phone: col('phone number'),
     timestamp: colFirst(['timestamp', 'enrollment date', 'date enrolled', 'sign up date']),
-    lastContactDate: colFirst([
-      'last contact date',
-      'last contact',
-      'contact date',
-      'date of last contact'
-    ]),
-    internalNotes: col('internal notes'),
+    firstContactDate: colExact('first contact date'),
+    lastContactDate: colExact('last contact date'),
     internalStatus: colFirst([
       'internal status',
       'staff status',
@@ -185,11 +183,11 @@ function volunteersSync_buildColumnMap_(headers) {
 }
 
 /**
- * One roster row array (A–I) from a Sign Up Form data row.
+ * One roster row array from a Sign Up Form data row.
  * @param {Array} row
  * @param {Object} map
  * @param {number} sheetRow
- * @param {Object|null} staff preserved F/G from the roster tab
+ * @param {Object|null} staff fields preserved from the roster tab
  * @return {Array}
  */
 function rosterSync_buildPersonRow_(row, map, sheetRow, staff) {
@@ -199,10 +197,10 @@ function rosterSync_buildPersonRow_(row, map, sheetRow, staff) {
   var phone = phoneIdx >= 0 && phoneIdx < row.length ? row[phoneIdx] : '';
   var email = emailIdx >= 0 && emailIdx < row.length ? row[emailIdx] : '';
 
-  var lcFromForm =
+  var firstContactFromForm =
+    map.firstContactDate >= 0 && map.firstContactDate < row.length ? row[map.firstContactDate] : '';
+  var lastContactFromForm =
     map.lastContactDate >= 0 && map.lastContactDate < row.length ? row[map.lastContactDate] : '';
-  var notesFromForm =
-    map.internalNotes >= 0 && map.internalNotes < row.length ? row[map.internalNotes] : '';
   var statusFromForm =
     map.internalStatus >= 0 && map.internalStatus < row.length ? row[map.internalStatus] : '';
   var cidFromForm =
@@ -212,21 +210,24 @@ function rosterSync_buildPersonRow_(row, map, sheetRow, staff) {
   // Fall back to sign-up row only when Companion ID is missing (should be rare after ensureCompanionIds_).
   var personKey = cidFromForm || String(sheetRow);
 
-  var lcOut = '';
-  if (lcFromForm != null && lcFromForm !== '') {
-    lcOut = volunteersSync_formatCell_(lcFromForm);
+  var firstContactOut = '';
+  if (firstContactFromForm != null && firstContactFromForm !== '') {
+    firstContactOut = volunteersSync_formatCell_(firstContactFromForm);
+  } else if (staff && staff.firstContact != null && staff.firstContact !== '') {
+    firstContactOut =
+      staff.firstContact instanceof Date
+        ? volunteersSync_formatCell_(staff.firstContact)
+        : String(staff.firstContact);
+  }
+
+  var lastContactOut = '';
+  if (lastContactFromForm != null && lastContactFromForm !== '') {
+    lastContactOut = volunteersSync_formatCell_(lastContactFromForm);
   } else if (staff && staff.lastContact != null && staff.lastContact !== '') {
-    lcOut =
+    lastContactOut =
       staff.lastContact instanceof Date
         ? volunteersSync_formatCell_(staff.lastContact)
         : String(staff.lastContact);
-  }
-
-  var notesOut = '';
-  if (notesFromForm != null && String(notesFromForm).trim() !== '') {
-    notesOut = String(notesFromForm);
-  } else if (staff && staff.internalNotes != null) {
-    notesOut = String(staff.internalNotes);
   }
 
   var statusOut = '';
@@ -240,6 +241,7 @@ function rosterSync_buildPersonRow_(row, map, sheetRow, staff) {
   }
   var dismissedDateOut = staff && staff.dismissedDate != null ? staff.dismissedDate : '';
   var expiredDateOut = staff && staff.expiredDate != null ? staff.expiredDate : '';
+  var quitDateOut = staff && staff.quitDate != null ? staff.quitDate : '';
   if (
     statusOut.toLowerCase() === 'dismissed' &&
     (dismissedDateOut == null || String(dismissedDateOut).trim() === '')
@@ -263,22 +265,23 @@ function rosterSync_buildPersonRow_(row, map, sheetRow, staff) {
       name,
       phone != null ? String(phone) : '',
       email != null ? String(email) : '',
-      lcOut,
-      notesOut,
+      firstContactOut,
+      lastContactOut,
       statusOut,
       personKey,
       dismissedDateOut,
-      expiredDateOut
+      expiredDateOut,
+      quitDateOut
     ]
   };
 }
 
 /**
- * Existing roster order + staff F/G.
+ * Existing roster order + staff-managed contact/status dates.
  * Each entry keeps the sheet's row identity so first upgrades can rematch by email/name.
  * @return {{ entries: Array<{key:string, email:string, name:string}>, staffByKey: Object }}
  */
-function rosterSync_readExistingOrder_(sheetName, signupRowCol, notesCol, companionIdCol) {
+function rosterSync_readExistingOrder_(sheetName, signupRowCol, companionIdCol) {
   var entries = [];
   var staffByKey = {};
   var seen = {};
@@ -287,7 +290,7 @@ function rosterSync_readExistingOrder_(sheetName, signupRowCol, notesCol, compan
   if (!sh || sh.getLastRow() < 2) return { entries: entries, staffByKey: staffByKey };
 
   var lr = sh.getLastRow();
-  var width = Math.max(sh.getLastColumn(), companionIdCol || notesCol, VOLUNTEERS_EXPIRED_DATE_COL);
+  var width = Math.max(sh.getLastColumn(), companionIdCol, VOLUNTEERS_QUIT_DATE_COL);
   var rows = sh.getRange(2, 1, lr - 1, width).getValues();
   for (var i = 0; i < rows.length; i++) {
     var cid =
@@ -307,11 +310,9 @@ function rosterSync_readExistingOrder_(sheetName, signupRowCol, notesCol, compan
       .toLowerCase();
     entries.push({ key: key, email: email, name: name });
     staffByKey[key] = {
+      firstContact:
+        VOLUNTEERS_FIRST_CONTACT_COL - 1 < rows[i].length ? rows[i][VOLUNTEERS_FIRST_CONTACT_COL - 1] : '',
       lastContact: VOLUNTEERS_LAST_CONTACT_COL - 1 < rows[i].length ? rows[i][VOLUNTEERS_LAST_CONTACT_COL - 1] : '',
-      internalNotes:
-        notesCol - 1 < rows[i].length && rows[i][notesCol - 1] != null
-          ? String(rows[i][notesCol - 1])
-          : '',
       internalStatus:
         VOLUNTEERS_INTERNAL_STATUS_COL - 1 < rows[i].length && rows[i][VOLUNTEERS_INTERNAL_STATUS_COL - 1] != null
           ? String(rows[i][VOLUNTEERS_INTERNAL_STATUS_COL - 1]).trim()
@@ -319,7 +320,9 @@ function rosterSync_readExistingOrder_(sheetName, signupRowCol, notesCol, compan
       dismissedDate:
         VOLUNTEERS_DISMISSED_DATE_COL - 1 < rows[i].length ? rows[i][VOLUNTEERS_DISMISSED_DATE_COL - 1] : '',
       expiredDate:
-        VOLUNTEERS_EXPIRED_DATE_COL - 1 < rows[i].length ? rows[i][VOLUNTEERS_EXPIRED_DATE_COL - 1] : ''
+        VOLUNTEERS_EXPIRED_DATE_COL - 1 < rows[i].length ? rows[i][VOLUNTEERS_EXPIRED_DATE_COL - 1] : '',
+      quitDate:
+        VOLUNTEERS_QUIT_DATE_COL - 1 < rows[i].length ? rows[i][VOLUNTEERS_QUIT_DATE_COL - 1] : ''
     };
   }
   return { entries: entries, staffByKey: staffByKey };
@@ -451,7 +454,8 @@ function paintRosterStatusRow_(sheet, row, statusCol, numCols) {
       row,
       status,
       VOLUNTEERS_DISMISSED_DATE_COL,
-      VOLUNTEERS_EXPIRED_DATE_COL
+      VOLUNTEERS_EXPIRED_DATE_COL,
+      VOLUNTEERS_QUIT_DATE_COL
     );
   }
   sheet.getRange(row, 1, 1, width).setBackground(rosterStatusHighlightColor_(status));
@@ -663,6 +667,7 @@ function syncVolunteersFromSignUpForm() {
     if (!src) {
       throw new Error('Sheet "' + VOLUNTEERS_SYNC_SOURCE_SHEET + '" not found.');
     }
+    if (typeof migrateCityVoicesFieldSchema_ === 'function') migrateCityVoicesFieldSchema_();
 
     var lastRow = src.getLastRow();
     var lastCol = src.getLastColumn();
@@ -684,7 +689,6 @@ function syncVolunteersFromSignUpForm() {
     var existing = rosterSync_readExistingOrder_(
       VOLUNTEERS_SYNC_TARGET_SHEET,
       VOLUNTEERS_SIGNUP_ROW_COL,
-      VOLUNTEERS_NOTES_COL,
       VOLUNTEERS_COMPANION_ID_COL
     );
     var headers = src.getRange(1, 1, 1, lastCol).getValues()[0];
@@ -726,7 +730,7 @@ function syncVolunteersFromSignUpForm() {
     }
     tgt.getRange(2, 1, out.length, numCols).setValues(out);
     tgt
-      .getRange(2, VOLUNTEERS_DISMISSED_DATE_COL, out.length, 2)
+      .getRange(2, VOLUNTEERS_DISMISSED_DATE_COL, out.length, 3)
       .setNumberFormat('MM/dd/yyyy');
     var clearFrom = out.length + 2;
     var prevLast = tgt.getLastRow();
@@ -748,33 +752,8 @@ function volunteersSync_ensureTargetSheet_(ss) {
 }
 
 /**
- * Reads staff columns F (Last Contact) and G (Internal Notes) keyed by Sign-up row (col B).
- */
-function volunteersSync_readPreservedStaffFields_(ss) {
-  var map = {};
-  var sh = ss.getSheetByName(VOLUNTEERS_SYNC_TARGET_SHEET);
-  if (!sh || sh.getLastRow() < 2) return map;
-  var lr = sh.getLastRow();
-  var rng = sh.getRange(2, 1, lr, VOLUNTEERS_NOTES_COL);
-  var rows = rng.getValues();
-  for (var i = 0; i < rows.length; i++) {
-    var signupRow = rows[i][VOLUNTEERS_SIGNUP_ROW_COL - 1];
-    if (signupRow == null || signupRow === '') continue;
-    var key = String(signupRow).trim();
-    if (!key) continue;
-    var lcIdx = VOLUNTEERS_LAST_CONTACT_COL - 1;
-    var notesIdx = VOLUNTEERS_NOTES_COL - 1;
-    map[key] = {
-      lastContact: lcIdx < rows[i].length ? rows[i][lcIdx] : '',
-      internalNotes: notesIdx < rows[i].length && rows[i][notesIdx] != null ? String(rows[i][notesIdx]) : ''
-    };
-  }
-  return map;
-}
-
-/**
  * Push Volunteers F/G/H edits to Sign Up Form
- * (Last Contact, Internal Notes, Internal Status — needs Code.gs helpers).
+ * (First Contact, Last Contact, Internal Status — needs Code.gs helpers).
  * Wire to installable trigger: From spreadsheet → On edit (all sheets; handler returns unless sheet is Volunteers).
  */
 function onEditVolunteersStaffFields(e) {
@@ -785,16 +764,16 @@ function onEditVolunteersStaffFields(e) {
   var c0 = e.range.getColumn();
   var cLast = e.range.getLastColumn();
   var editedHeaders = sh.getRange(1, c0, 1, e.range.getNumColumns()).getValues()[0];
+  var touchedFirstContact = false;
   var touchedLastContact = false;
-  var touchedNotes = false;
   var touchedStatus = false;
   for (var h = 0; h < editedHeaders.length; h++) {
     var header = String(editedHeaders[h] != null ? editedHeaders[h] : '').trim().toLowerCase();
+    if (header === 'first contact date') touchedFirstContact = true;
     if (header === 'last contact date') touchedLastContact = true;
-    if (header === 'internal notes') touchedNotes = true;
     if (header === 'internal status') touchedStatus = true;
   }
-  if (!touchedLastContact && !touchedNotes && !touchedStatus) return;
+  if (!touchedFirstContact && !touchedLastContact && !touchedStatus) return;
   ensureRosterDateColumns_(sh);
   var r0 = e.range.getRow();
   var rLast = e.range.getLastRow();
@@ -805,26 +784,32 @@ function onEditVolunteersStaffFields(e) {
     var signup = sh.getRange(r, VOLUNTEERS_SIGNUP_ROW_COL).getValue();
     var ref = cid || String(signup != null ? signup : '').trim();
     if (!ref) continue;
-    var lcCell = sh.getRange(r, VOLUNTEERS_LAST_CONTACT_COL).getValue();
-    var notesCell = sh.getRange(r, VOLUNTEERS_NOTES_COL).getValue();
+    var firstContactCell = sh.getRange(r, VOLUNTEERS_FIRST_CONTACT_COL).getValue();
+    var lastContactCell = sh.getRange(r, VOLUNTEERS_LAST_CONTACT_COL).getValue();
     var statusCell = sh.getRange(r, VOLUNTEERS_INTERNAL_STATUS_COL).getValue();
-    var isoOrEmpty = '';
-    if (lcCell instanceof Date) {
-      isoOrEmpty = Utilities.formatDate(lcCell, Session.getScriptTimeZone(), 'yyyy-MM-dd');
-    } else if (lcCell != null && String(lcCell).trim() !== '') {
-      isoOrEmpty = String(lcCell).trim();
+    var firstIsoOrEmpty = '';
+    if (firstContactCell instanceof Date) {
+      firstIsoOrEmpty = Utilities.formatDate(firstContactCell, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    } else if (firstContactCell != null && String(firstContactCell).trim() !== '') {
+      firstIsoOrEmpty = String(firstContactCell).trim();
+    }
+    var lastIsoOrEmpty = '';
+    if (lastContactCell instanceof Date) {
+      lastIsoOrEmpty = Utilities.formatDate(lastContactCell, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    } else if (lastContactCell != null && String(lastContactCell).trim() !== '') {
+      lastIsoOrEmpty = String(lastContactCell).trim();
+    }
+    if (
+      touchedFirstContact &&
+      typeof updateCompanionFirstContactDate === 'function'
+    ) {
+      updateCompanionFirstContactDate(ref, firstIsoOrEmpty);
     }
     if (
       touchedLastContact &&
       typeof updateCompanionLastContactDate === 'function'
     ) {
-      updateCompanionLastContactDate(ref, isoOrEmpty);
-    }
-    if (
-      touchedNotes &&
-      typeof updateCompanionNote === 'function'
-    ) {
-      updateCompanionNote(ref, notesCell != null ? String(notesCell) : '');
+      updateCompanionLastContactDate(ref, lastIsoOrEmpty);
     }
     if (
       touchedStatus &&
@@ -899,7 +884,7 @@ function onChangeVolunteersSync(e) {
  *    - Function: onEditVolunteersSync
  *    - Event source: From spreadsheet
  *    - Event type: On edit
- * 6. Volunteers staff fields (F Last Contact, G Internal Notes, H Internal Status) → Sign Up Form
+ * 6. Volunteers staff fields (F First Contact, G Last Contact, H Internal Status) → Sign Up Form
  *    (Quit in H highlights the row light brown):
  *    - Function: onEditVolunteersStaffFields
  *    - Event source: From spreadsheet
