@@ -1,10 +1,9 @@
 /**
  * Companions tab sync — mirrors VolunteersSync but lists Sign Up Form rows where the Volunteer column is NOT TRUE (participants / non-volunteers).
  * Col A: Timestamp from Sign Up Form; Col B: sign-up row; Col C–E: name, phone, email;
- * Col F: Last Contact Date — staff manual on Companions; edits push to Sign Up Form;
- * Col G: Internal Notes — staff manual; edits push to Sign Up Form INTERNAL NOTES;
+ * Col F: First Contact Date; Col G: Last Contact Date — staff edits push to Sign Up Form;
  * Col H: Internal Status — editable (Active / Quit / Unresponsive / Dismissed / Expired / Unmatched); edits push to Sign Up Form; status rows use distinct colors;
- * Col I: Companion ID — stable person key; Col J: Dismissed Date; Col K: Expired Date.
+ * Col I: Companion ID — stable person key; Col J: Dismissed Date; Col K: Expired Date; Col L: Quit Date.
  */
 
 var COMPANIONS_SYNC_SOURCE_SHEET = 'Sign Up Form';
@@ -16,11 +15,9 @@ var COMPANIONS_SYNC_TARGET_SHEET = 'Companions';
 /** Companions sheet: column B = Sign-up row (1-based index 2). */
 var COMPANIONS_SIGNUP_ROW_COL = 2;
 
-/** Companions sheet: column F = Last Contact Date (1-based index 6). */
-var COMPANIONS_LAST_CONTACT_COL = 6;
-
-/** Companions sheet: column G = Internal Notes (1-based index 7). */
-var COMPANIONS_NOTES_COL = 7;
+/** Companions sheet: columns F/G = First/Last Contact Date. */
+var COMPANIONS_FIRST_CONTACT_COL = 6;
+var COMPANIONS_LAST_CONTACT_COL = 7;
 
 /** Companions sheet: column H = Internal Status (1-based index 8). */
 var COMPANIONS_INTERNAL_STATUS_COL = 8;
@@ -30,6 +27,7 @@ var COMPANIONS_COMPANION_ID_COL = 9;
 
 var COMPANIONS_DISMISSED_DATE_COL = 10;
 var COMPANIONS_EXPIRED_DATE_COL = 11;
+var COMPANIONS_QUIT_DATE_COL = 12;
 
 var COMPANIONS_HEADER_ROW = [
   'Timestamp',
@@ -37,12 +35,13 @@ var COMPANIONS_HEADER_ROW = [
   'Name',
   'Phone',
   'Email',
+  'First Contact Date',
   'Last Contact Date',
-  'Internal Notes',
   'Internal Status',
   'Companion ID',
   'Dismissed Date',
-  'Expired Date'
+  'Expired Date',
+  'Quit Date'
 ];
 
 /** Prevents onEditCompanionsStaffFields from firing while this script is rewriting the Companions tab. */
@@ -75,6 +74,7 @@ function syncCompanionsFromSignUpForm() {
     if (!src) {
       throw new Error('Sheet "' + COMPANIONS_SYNC_SOURCE_SHEET + '" not found.');
     }
+    if (typeof migrateCityVoicesFieldSchema_ === 'function') migrateCityVoicesFieldSchema_();
 
     var lastRow = src.getLastRow();
     var lastCol = src.getLastColumn();
@@ -98,7 +98,6 @@ function syncCompanionsFromSignUpForm() {
     var existing = rosterSync_readExistingOrder_(
       COMPANIONS_SYNC_TARGET_SHEET,
       COMPANIONS_SIGNUP_ROW_COL,
-      COMPANIONS_NOTES_COL,
       COMPANIONS_COMPANION_ID_COL
     );
     var headers = src.getRange(1, 1, 1, lastCol).getValues()[0];
@@ -162,7 +161,7 @@ function syncCompanionsFromSignUpForm() {
     }
     tgt.getRange(2, 1, out.length, numCols).setValues(out);
     tgt
-      .getRange(2, COMPANIONS_DISMISSED_DATE_COL, out.length, 2)
+      .getRange(2, COMPANIONS_DISMISSED_DATE_COL, out.length, 3)
       .setNumberFormat('MM/dd/yyyy');
     var clearFrom = out.length + 2;
     var prevLast = tgt.getLastRow();
@@ -186,33 +185,8 @@ function companionsSync_ensureTargetSheet_(ss) {
 }
 
 /**
- * Reads staff columns F and G from Companions, keyed by Sign-up row (col B).
- */
-function companionsSync_readPreservedStaffFields_(ss) {
-  var map = {};
-  var sh = ss.getSheetByName(COMPANIONS_SYNC_TARGET_SHEET);
-  if (!sh || sh.getLastRow() < 2) return map;
-  var lr = sh.getLastRow();
-  var rng = sh.getRange(2, 1, lr, COMPANIONS_NOTES_COL);
-  var rows = rng.getValues();
-  for (var i = 0; i < rows.length; i++) {
-    var signupRow = rows[i][COMPANIONS_SIGNUP_ROW_COL - 1];
-    if (signupRow == null || signupRow === '') continue;
-    var key = String(signupRow).trim();
-    if (!key) continue;
-    var lcIdx = COMPANIONS_LAST_CONTACT_COL - 1;
-    var notesIdx = COMPANIONS_NOTES_COL - 1;
-    map[key] = {
-      lastContact: lcIdx < rows[i].length ? rows[i][lcIdx] : '',
-      internalNotes: notesIdx < rows[i].length && rows[i][notesIdx] != null ? String(rows[i][notesIdx]) : ''
-    };
-  }
-  return map;
-}
-
-/**
  * Push Companions F/G/H edits to Sign Up Form
- * (Last Contact, Internal Notes, Internal Status — needs Code.gs helpers).
+ * (First Contact, Last Contact, Internal Status — needs Code.gs helpers).
  * Add installable trigger: From spreadsheet → On edit → function onEditCompanionsStaffFields.
  */
 function onEditCompanionsStaffFields(e) {
@@ -223,16 +197,16 @@ function onEditCompanionsStaffFields(e) {
   var c0 = e.range.getColumn();
   var cLast = e.range.getLastColumn();
   var editedHeaders = sh.getRange(1, c0, 1, e.range.getNumColumns()).getValues()[0];
+  var touchedFirstContact = false;
   var touchedLastContact = false;
-  var touchedNotes = false;
   var touchedStatus = false;
   for (var h = 0; h < editedHeaders.length; h++) {
     var header = String(editedHeaders[h] != null ? editedHeaders[h] : '').trim().toLowerCase();
+    if (header === 'first contact date') touchedFirstContact = true;
     if (header === 'last contact date') touchedLastContact = true;
-    if (header === 'internal notes') touchedNotes = true;
     if (header === 'internal status') touchedStatus = true;
   }
-  if (!touchedLastContact && !touchedNotes && !touchedStatus) return;
+  if (!touchedFirstContact && !touchedLastContact && !touchedStatus) return;
   if (typeof ensureRosterDateColumns_ === 'function') ensureRosterDateColumns_(sh);
   var r0 = e.range.getRow();
   var rLast = e.range.getLastRow();
@@ -243,26 +217,32 @@ function onEditCompanionsStaffFields(e) {
     var signup = sh.getRange(r, COMPANIONS_SIGNUP_ROW_COL).getValue();
     var ref = cid || String(signup != null ? signup : '').trim();
     if (!ref) continue;
-    var lcCell = sh.getRange(r, COMPANIONS_LAST_CONTACT_COL).getValue();
-    var notesCell = sh.getRange(r, COMPANIONS_NOTES_COL).getValue();
+    var firstContactCell = sh.getRange(r, COMPANIONS_FIRST_CONTACT_COL).getValue();
+    var lastContactCell = sh.getRange(r, COMPANIONS_LAST_CONTACT_COL).getValue();
     var statusCell = sh.getRange(r, COMPANIONS_INTERNAL_STATUS_COL).getValue();
-    var isoOrEmpty = '';
-    if (lcCell instanceof Date) {
-      isoOrEmpty = Utilities.formatDate(lcCell, Session.getScriptTimeZone(), 'yyyy-MM-dd');
-    } else if (lcCell != null && String(lcCell).trim() !== '') {
-      isoOrEmpty = String(lcCell).trim();
+    var firstIsoOrEmpty = '';
+    if (firstContactCell instanceof Date) {
+      firstIsoOrEmpty = Utilities.formatDate(firstContactCell, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    } else if (firstContactCell != null && String(firstContactCell).trim() !== '') {
+      firstIsoOrEmpty = String(firstContactCell).trim();
+    }
+    var lastIsoOrEmpty = '';
+    if (lastContactCell instanceof Date) {
+      lastIsoOrEmpty = Utilities.formatDate(lastContactCell, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    } else if (lastContactCell != null && String(lastContactCell).trim() !== '') {
+      lastIsoOrEmpty = String(lastContactCell).trim();
+    }
+    if (
+      touchedFirstContact &&
+      typeof updateCompanionFirstContactDate === 'function'
+    ) {
+      updateCompanionFirstContactDate(ref, firstIsoOrEmpty);
     }
     if (
       touchedLastContact &&
       typeof updateCompanionLastContactDate === 'function'
     ) {
-      updateCompanionLastContactDate(ref, isoOrEmpty);
-    }
-    if (
-      touchedNotes &&
-      typeof updateCompanionNote === 'function'
-    ) {
-      updateCompanionNote(ref, notesCell != null ? String(notesCell) : '');
+      updateCompanionLastContactDate(ref, lastIsoOrEmpty);
     }
     if (
       touchedStatus &&
@@ -299,6 +279,6 @@ function syncVolunteersAndCompanionsFromSignUpForm() {
 
 /**
  * TRIGGER: On edit → onEditCompanionsStaffFields (same pattern as onEditVolunteersStaffFields in VolunteersSync.gs).
- * Pushes Companions columns F (Last Contact Date), G (Internal Notes), and H (Internal Status)
+ * Pushes Companions columns F (First Contact Date), G (Last Contact Date), and H (Internal Status)
  * to the Sign Up Form. Status colors match the Volunteers tab.
  */
